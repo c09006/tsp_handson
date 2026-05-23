@@ -583,7 +583,16 @@ def main() -> None:
     # GUI が使える環境では、結果をウィンドウでも確認できます。
     # 自動テストやターミナルだけで確認したい場合は、--no-gui を付けて実行します。
     if "--no-gui" not in sys.argv:
-        show_gui(cities, results)
+        try:
+            show_gui(cities, results)
+        except Exception as error:
+            print("\nGUI を起動できませんでした。")
+            print("理由:")
+            print(f"  {error}")
+            print("\n対処方法:")
+            print("  1. tkinter 付きの Python をインストールしてください。")
+            print("  2. Windows では python.org の Python を入れるのが簡単です。")
+            print("  3. GUI が不要な場合は --no-gui を付けて実行してください。")
 
     # ハンズオン課題:
     # 1. CITIES に都市を 1 つ追加して、結果がどう変わるか確認してみましょう。
