@@ -26,6 +26,10 @@ GUI を開かずにコンソール出力だけ確認したい場合:
 
     python tsp_hands_on.py --no-gui
 
+短時間で動作確認だけしたい場合:
+
+    python tsp_hands_on.py --quick --no-gui
+
 ポイント
 --------
 全探索は都市数が増えると急激に遅くなります。
@@ -35,10 +39,11 @@ GUI を開かずにコンソール出力だけ確認したい場合:
 from __future__ import annotations
 
 import sys
+import threading
 from dataclasses import dataclass
 from itertools import permutations
-from math import sqrt
-from typing import Iterable
+from math import factorial, sqrt
+from typing import Callable, Iterable
 
 
 # ---------------------------------------------------------------------------
@@ -74,9 +79,15 @@ class SolveResult:
     color: str
 
 
-# ハンズオン用の小さなサンプルデータです。
-# 都市数が多いと全探索が遅くなるため、最初は 7 都市程度までがおすすめです。
-# この座標は、最近傍法が少し遠回りし、2-opt で改善されるように選んであります。
+# 全探索の進み具合を受け取る関数の型です。
+# checked_count は「調べ終わったルート数」、total_count は「調べる予定の総ルート数」です。
+ProgressCallback = Callable[[int, int, float], None]
+
+
+# ハンズオン用のサンプルデータです。
+# 全探索の重さを体験するため、あえて 12 都市にしています。
+# 出発地点を固定しても (12 - 1)! = 39,916,800 通りを調べるため、PC によっては長時間かかります。
+# 「だいたい 10 分くらい」を狙った規模ですが、実行時間は CPU 性能によって大きく変わります。
 CITIES = [
     City("A", 5, 9),
     City("B", 10, 8),
@@ -85,7 +96,17 @@ CITIES = [
     City("E", 8, 2),
     City("F", 0, 10),
     City("G", 3, 4),
+    City("H", 11, 1),
+    City("I", 6, 11),
+    City("J", 13, 6),
+    City("K", 1, 1),
+    City("L", 9, 11),
 ]
+
+
+# 動作確認用の小さなデータです。
+# --quick を付けるとこちらを使うため、待ち時間なしで結果を確認できます。
+QUICK_CITIES = CITIES[:7]
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +173,11 @@ def route_names(route: Iterable[City]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def solve_by_brute_force(cities: list[City]) -> tuple[list[City], float]:
+def solve_by_brute_force(
+    cities: list[City],
+    progress_callback: ProgressCallback | None = None,
+    progress_interval: int = 10_000,
+) -> tuple[list[City], float]:
     """全探索で最短ルートを探します。
 
     全探索とは、考えられるすべての順番を試す方法です。
@@ -167,6 +192,8 @@ def solve_by_brute_force(cities: list[City]) -> tuple[list[City], float]:
     start = cities[0]
     other_cities = cities[1:]
 
+    total_count = factorial(len(other_cities))
+    checked_count = 0
     best_route: list[City] | None = None
     best_distance = float("inf")
 
@@ -174,10 +201,19 @@ def solve_by_brute_force(cities: list[City]) -> tuple[list[City], float]:
         # start は固定し、残りの都市の並び順だけを変えます。
         route = [start, *order]
         total = route_distance(route)
+        checked_count += 1
 
         if total < best_distance:
             best_distance = total
             best_route = route
+
+        # 全探索は時間がかかるので、一定回数ごとに進み具合を通知します。
+        # 毎回通知すると逆に遅くなるため、progress_interval ごとにしています。
+        if progress_callback is not None and checked_count % progress_interval == 0:
+            progress_callback(checked_count, total_count, best_distance)
+
+    if progress_callback is not None:
+        progress_callback(checked_count, total_count, best_distance)
 
     # cities が空でない限り、best_route は必ず見つかります。
     # 型チェッカーに伝えるため、念のため assert を置いています。
@@ -301,7 +337,10 @@ def print_city_list(cities: list[City]) -> None:
         print(f"{city.name}: ({city.x}, {city.y})")
 
 
-def solve_all(cities: list[City]) -> list[SolveResult]:
+def solve_all(
+    cities: list[City],
+    progress_callback: ProgressCallback | None = None,
+) -> list[SolveResult]:
     """3 つの解法をまとめて実行します。
 
     main 関数の中に全部の処理を書くこともできますが、
@@ -310,7 +349,7 @@ def solve_all(cities: list[City]) -> list[SolveResult]:
 
     # 方法 1: 全探索
     # 小さい問題なら、全探索で「本当の最短ルート」を確認できます。
-    brute_route, brute_total = solve_by_brute_force(cities)
+    brute_route, brute_total = solve_by_brute_force(cities, progress_callback)
 
     # 方法 2: 最近傍法
     # 高速ですが、必ず最短になるとは限りません。
@@ -358,6 +397,30 @@ def print_solutions(results: list[SolveResult]) -> None:
     print("----")
     print(f"最近傍法は全探索より {nearest_total - brute_total:.2f} 長い")
     print(f"2-opt 後は全探索より {improved_total - brute_total:.2f} 長い")
+
+
+def print_progress(checked_count: int, total_count: int, best_distance: float) -> None:
+    """コンソール用の簡易プログレスバーを表示します。
+
+    GUI を使わずに --no-gui で実行したときも、全探索が止まっていないことを確認できます。
+    """
+
+    bar_width = 30
+    progress_rate = checked_count / total_count
+    filled_width = int(bar_width * progress_rate)
+    bar = "#" * filled_width + "-" * (bar_width - filled_width)
+    percent = progress_rate * 100
+
+    print(
+        f"\r全探索中 [{bar}] {percent:6.2f}% "
+        f"({checked_count:,}/{total_count:,}) "
+        f"現在の最短距離: {best_distance:.2f}",
+        end="",
+        flush=True,
+    )
+
+    if checked_count == total_count:
+        print()
 
 
 # ---------------------------------------------------------------------------
@@ -477,15 +540,19 @@ def draw_route_on_canvas(
         )
 
 
-def show_gui(cities: list[City], results: list[SolveResult]) -> None:
+def show_gui(cities: list[City]) -> None:
     """計算結果を GUI で視覚的に表示します。
 
     tkinter は Python に標準で付属する GUI ライブラリです。
     追加インストールなしで使いやすいため、ハンズオン教材に向いています。
+
+    今回は全探索に時間がかかるため、ウィンドウを先に表示してから別スレッドで計算します。
+    こうすると、計算中でもプログレスバーが更新され、画面が固まって見えにくくなります。
     """
 
     # GUI を使わずに計算だけ試したい環境もあるので、ここで import します。
     import tkinter as tk
+    from tkinter import ttk
 
     width = 720
     height = 520
@@ -494,8 +561,9 @@ def show_gui(cities: list[City], results: list[SolveResult]) -> None:
     root.title("TSP ハンズオン - ルート可視化")
     root.geometry("1040x620")
 
-    selected_result = tk.StringVar(value=results[0].title)
-    detail_text = tk.StringVar()
+    detail_text = tk.StringVar(value="全探索を開始しています...")
+    progress_text = tk.StringVar(value="準備中")
+    progress_value = tk.DoubleVar(value=0.0)
 
     root.columnconfigure(0, weight=1)
     root.columnconfigure(1, weight=0)
@@ -509,11 +577,29 @@ def show_gui(cities: list[City], results: list[SolveResult]) -> None:
 
     title_label = tk.Label(
         side_frame,
-        text="解法を選択",
+        text="計算状況",
         font=("Arial", 15, "bold"),
         anchor="w",
     )
     title_label.pack(fill="x", pady=(0, 12))
+
+    progress_bar = ttk.Progressbar(
+        side_frame,
+        variable=progress_value,
+        maximum=100,
+        length=260,
+    )
+    progress_bar.pack(fill="x", pady=(0, 8))
+
+    progress_label = tk.Label(
+        side_frame,
+        textvariable=progress_text,
+        justify="left",
+        anchor="w",
+        width=34,
+        font=("Arial", 10),
+    )
+    progress_label.pack(fill="x", pady=(0, 14))
 
     detail_label = tk.Label(
         side_frame,
@@ -525,10 +611,11 @@ def show_gui(cities: list[City], results: list[SolveResult]) -> None:
     )
     detail_label.pack(fill="x", pady=(0, 14))
 
+    result_buttons: list[tk.Button] = []
+
     def select_result(result: SolveResult) -> None:
         """ボタンが押されたときに、表示するルートを切り替えます。"""
 
-        selected_result.set(result.title)
         detail_text.set(
             f"{result.title}\n\n"
             f"距離: {result.total:.2f}\n\n"
@@ -536,28 +623,85 @@ def show_gui(cities: list[City], results: list[SolveResult]) -> None:
         )
         draw_route_on_canvas(canvas, cities, result, width, height)
 
-    for result in results:
-        button = tk.Button(
+    def update_progress(checked_count: int, total_count: int, best_distance: float) -> None:
+        """ワーカースレッドから呼ばれ、GUI スレッドに進捗更新を依頼します。"""
+
+        percent = checked_count / total_count * 100
+
+        def apply_update() -> None:
+            progress_value.set(percent)
+            progress_text.set(
+                f"全探索中: {percent:5.2f}%\n"
+                f"{checked_count:,} / {total_count:,} 通り\n"
+                f"現在の最短距離: {best_distance:.2f}"
+            )
+
+        root.after(0, apply_update)
+
+    def show_results(results: list[SolveResult]) -> None:
+        """計算完了後、解法選択ボタンを表示します。"""
+
+        progress_value.set(100)
+        progress_text.set("計算完了")
+
+        tk.Label(
             side_frame,
-            text=result.title,
-            command=lambda r=result: select_result(r),
-            bg=result.color,
-            fg="#ffffff",
-            activebackground=result.color,
-            activeforeground="#ffffff",
-            relief="raised",
-            padx=10,
-            pady=8,
-            wraplength=250,
-            justify="left",
-        )
-        button.pack(fill="x", pady=4)
+            text="解法を選択",
+            font=("Arial", 13, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(8, 8))
+
+        for result in results:
+            button = tk.Button(
+                side_frame,
+                text=result.title,
+                command=lambda r=result: select_result(r),
+                bg=result.color,
+                fg="#ffffff",
+                activebackground=result.color,
+                activeforeground="#ffffff",
+                relief="raised",
+                padx=10,
+                pady=8,
+                wraplength=250,
+                justify="left",
+            )
+            button.pack(fill="x", pady=4)
+            result_buttons.append(button)
+
+        select_result(results[0])
+
+    def show_error(error: Exception) -> None:
+        """計算中にエラーが起きた場合、画面に理由を表示します。"""
+
+        progress_text.set("計算中にエラーが発生しました")
+        detail_text.set(str(error))
+
+    def run_solver() -> None:
+        """重い計算を GUI とは別スレッドで実行します。"""
+
+        try:
+            results = solve_all(cities, update_progress)
+        except Exception as error:
+            root.after(0, lambda: show_error(error))
+            return
+
+        # コンソールにも結果を出しておくと、授業中の説明に使いやすくなります。
+        print_solutions(results)
+        root.after(0, lambda: show_results(results))
+
+    # 最初は都市だけ描いて、これからルートが計算されることを示します。
+    canvas.create_rectangle(0, 0, width, height, fill="#f8fafc", outline="")
+    for city in cities:
+        x, y = city_to_screen(city, cities, width, height, 70)
+        canvas.create_oval(x - 10, y - 10, x + 10, y + 10, fill="#ffffff", outline="#0f172a", width=2)
+        canvas.create_text(x, y, text=city.name, fill="#0f172a", font=("Arial", 11, "bold"))
 
     close_button = tk.Button(side_frame, text="閉じる", command=root.destroy)
     close_button.pack(fill="x", pady=(18, 0))
 
-    # 初期表示として、全探索の結果を描画します。
-    select_result(results[0])
+    worker = threading.Thread(target=run_solver, daemon=True)
+    worker.start()
 
     root.mainloop()
 
@@ -573,18 +717,20 @@ def main() -> None:
     Python では、このように main 関数に処理をまとめると読みやすくなります。
     """
 
-    cities = CITIES
+    # 通常は 12 都市の重いデータを使います。
+    # 動作確認だけをしたい場合は --quick を付けると、短時間で終わる 7 都市版になります。
+    cities = QUICK_CITIES if "--quick" in sys.argv else CITIES
 
     print_city_list(cities)
 
-    results = solve_all(cities)
-    print_solutions(results)
-
     # GUI が使える環境では、結果をウィンドウでも確認できます。
     # 自動テストやターミナルだけで確認したい場合は、--no-gui を付けて実行します。
-    if "--no-gui" not in sys.argv:
+    if "--no-gui" in sys.argv:
+        results = solve_all(cities, print_progress)
+        print_solutions(results)
+    else:
         try:
-            show_gui(cities, results)
+            show_gui(cities)
         except Exception as error:
             print("\nGUI を起動できませんでした。")
             print("理由:")
